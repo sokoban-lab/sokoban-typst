@@ -1,0 +1,92 @@
+name: CD
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build manual and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Typst
+        uses: typst-community/setup-typst@v5
+        with:
+          typst-version: "0.15.1"
+
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' typst.toml)
+          if [[ "v$version" != "$TAG" ]]; then
+            echo "tag $TAG does not match typst.toml version $version" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "tag $TAG does not point to a commit on main" >&2
+            exit 1
+          fi
+
+      - name: Compile manual
+        run: typst compile manual.typ manual.pdf
+
+      - name: Run API tests
+        run: typst compile --root . tests/api.typ tests/api.pdf
+
+      - name: Upload manual
+        uses: actions/upload-artifact@v7
+        with:
+          name: manual
+          path: manual.pdf
+
+      - name: Generate release notes
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --current --strip header --offline
+          version: v2.14.2
+        env:
+          OUTPUT: release-notes.md
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$version Release" --notes-file release-notes.md
+            gh release upload "$TAG" manual.pdf --clobber
+          else
+            gh release create "$TAG" manual.pdf \
+              --title "$version Release" --notes-file release-notes.md --verify-tag
+          fi

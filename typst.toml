@@ -1,0 +1,7 @@
+[package]
+name = "sokoban"
+version = "0.1.0"
+entrypoint = "lib.typ"
+authors = ["Sokoban contributors"]
+license = "MIT OR Apache-2.0"
+description = "Vector diagrams for Sokoban research"
